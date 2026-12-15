@@ -72,17 +72,30 @@ export async function POST(request: Request) {
       }
     }
 
-    // Auto-generate and dispatch WhatsApp OTP for unverified COD orders
-    if (isCodPending) {
+    // Auto-generate WhatsApp OTP directly on `db` for unverified COD orders so later writeDB(db) never overwrites it
+    let pendingCodOtp: string | null = null;
+    if (isCodPending && cleanPhone.length === 10) {
       try {
-        const { generateOTP, saveOTP, sendWhatsAppOTP } = await import("@/lib/whatsapp-otp");
-        const otp = generateOTP();
-        await saveOTP(cleanPhone, otp, "cod", 15);
-        void sendWhatsAppOTP(cleanPhone, otp, "cod").catch((err) =>
-          console.error("[Auto WhatsApp COD OTP Error]:", err)
-        );
+        const { generateOTP, normalizeIdentifier } = await import("@/lib/whatsapp-otp");
+        pendingCodOtp = generateOTP();
+        const cleanId = normalizeIdentifier(cleanPhone);
+        const now = Date.now();
+        const existingOtps = Array.isArray((db as any).otps) ? (db as any).otps : [];
+        (db as any).otps = [
+          ...existingOtps.filter(
+            (item: any) => normalizeIdentifier(item?.identifier || "") !== cleanId && now <= (item?.expiresAt || 0)
+          ),
+          {
+            identifier: cleanId,
+            otp: String(pendingCodOtp).trim(),
+            purpose: "cod",
+            expiresAt: now + 15 * 60 * 1000,
+            createdAt: now,
+          },
+        ];
       } catch (otpErr) {
         console.error("[Generate COD OTP Exception]:", otpErr);
+        pendingCodOtp = null;
       }
     }
 
@@ -230,9 +243,20 @@ export async function POST(request: Request) {
       db.orders.push(newOrder);
     }
 
+    const dispatchPendingCodOtp = async () => {
+      if (!pendingCodOtp || cleanPhone.length !== 10) return;
+      try {
+        const { sendWhatsAppOTP } = await import("@/lib/whatsapp-otp");
+        await sendWhatsAppOTP(cleanPhone, pendingCodOtp, "cod");
+      } catch (err) {
+        console.error("[Auto WhatsApp COD OTP Error]:", err);
+      }
+    };
+
     // If saving as Pending OTP before verification, NEVER push to NimbusPost/Shiprocket or fire Purchase events
     if (saveAsPendingOtp) {
       await writeDB(db);
+      await dispatchPendingCodOtp();
       return NextResponse.json({
         success: true,
         pendingOtp: true,
@@ -264,6 +288,7 @@ export async function POST(request: Request) {
     }
 
     await writeDB(db);
+    await dispatchPendingCodOtp();
 
     // Automated Logistics Partner Order Auto-Push (NimbusPost / Shiprocket) - ONLY for verified orders
     if (orderStatus !== "Pending OTP") {

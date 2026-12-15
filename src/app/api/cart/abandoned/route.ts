@@ -24,7 +24,7 @@ export async function POST(request: Request) {
     }
 
     const phone10 = cleanPhone.slice(-10);
-    const db = await readDB();
+    const db = await readDB(true);
     db.abandonedCarts = db.abandonedCarts || [];
 
     // Find existing cart for this phone

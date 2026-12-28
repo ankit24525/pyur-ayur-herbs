@@ -1319,6 +1319,8 @@ export default function AdminDashboard() {
     applicableValue: "",
   });
   const [newCategory, setNewCategory] = useState({ name: "", image: "", icon: "🌿" });
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [categoryImageUploading, setCategoryImageUploading] = useState(false);
   const [newFaq, setNewFaq] = useState({ question: "", answer: "", category: "Products & Ayurveda" });
   const [editingFaqIndex, setEditingFaqIndex] = useState<number | null>(null);
   const [editingFaqData, setEditingFaqData] = useState<{ question: string; answer: string; category?: string }>({
@@ -2314,6 +2316,7 @@ export default function AdminDashboard() {
   const handleCategoryFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
+      setCategoryImageUploading(true);
       const reader = new FileReader();
       reader.onloadend = () => {
         const img = document.createElement("img");
@@ -2321,7 +2324,7 @@ export default function AdminDashboard() {
           const canvas = document.createElement("canvas");
           let width = img.width;
           let height = img.height;
-          const maxDim = 320;
+          const maxDim = 600;
           if (width > maxDim || height > maxDim) {
             if (width > height) {
               height = Math.round((height * maxDim) / width);
@@ -2335,14 +2338,18 @@ export default function AdminDashboard() {
           canvas.height = height;
           const ctx = canvas.getContext("2d");
           ctx?.drawImage(img, 0, 0, width, height);
-          const compressed = exportCanvasAsWebP(canvas, 0.80);
+          const compressed = exportCanvasAsWebP(canvas, 0.84);
           setNewCategory((prev) => ({ ...prev, image: compressed }));
-          void uploadImageToCloud(compressed, "pure_ayur_herbs/categories").then((cloudUrl) => {
-            if (cloudUrl) setNewCategory((prev) => ({ ...prev, image: cloudUrl }));
-          });
+          void uploadImageToCloud(compressed, "pure_ayur_herbs/categories")
+            .then((cloudUrl) => {
+              if (cloudUrl) setNewCategory((prev) => ({ ...prev, image: cloudUrl }));
+            })
+            .finally(() => setCategoryImageUploading(false));
         };
+        img.onerror = () => setCategoryImageUploading(false);
         img.src = reader.result as string;
       };
+      reader.onerror = () => setCategoryImageUploading(false);
       reader.readAsDataURL(file);
     }
   };
@@ -2501,6 +2508,23 @@ export default function AdminDashboard() {
     }
   };
 
+  const handleStartEditCategory = (cat: any) => {
+    setEditingCategoryId(cat.id || cat.name);
+    setNewCategory({
+      name: cat.name || "",
+      icon: cat.icon || "🌿",
+      image: cat.image || "",
+    });
+    if (typeof window !== "undefined") {
+      document.getElementById("category-editor-form")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  const handleCancelEditCategory = () => {
+    setEditingCategoryId(null);
+    setNewCategory({ name: "", image: "", icon: "🌿" });
+  };
+
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newCategory.name?.trim()) return;
@@ -2508,6 +2532,37 @@ export default function AdminDashboard() {
     const currentCats = dbData.categories && dbData.categories.length > 0
       ? dbData.categories
       : concerns;
+
+    if (editingCategoryId !== null) {
+      const duplicate = currentCats.some(
+        (c: any) =>
+          c.id !== editingCategoryId &&
+          c.name !== editingCategoryId &&
+          c.name.toLowerCase() === newCategory.name.trim().toLowerCase()
+      );
+      if (duplicate) {
+        showToast("⚠️ Another category with this name already exists!");
+        return;
+      }
+
+      const updated = currentCats.map((c: any) =>
+        c.id === editingCategoryId || c.name === editingCategoryId
+          ? {
+              ...c,
+              name: newCategory.name.trim(),
+              icon: newCategory.icon?.trim() || "🌿",
+              image: newCategory.image?.trim() || c.image,
+            }
+          : c
+      );
+
+      setDbData((prev: any) => ({ ...prev, categories: updated }));
+      setEditingCategoryId(null);
+      setNewCategory({ name: "", image: "", icon: "🌿" });
+      showToast(`✅ Category "${newCategory.name.trim()}" updated successfully!`);
+      await saveKey("categories", updated);
+      return;
+    }
 
     if (currentCats.some((c: any) => c.name.toLowerCase() === newCategory.name.trim().toLowerCase())) {
       showToast("⚠️ A category with this name already exists!");
@@ -2518,7 +2573,7 @@ export default function AdminDashboard() {
       id: newCategory.name.toLowerCase().replace(/[^a-z0-9]+/g, "-"),
       name: newCategory.name.trim(),
       icon: newCategory.icon?.trim() || "🌿",
-      image: newCategory.image || "https://images.unsplash.com/photo-1540420773420-3366772f4999?auto=format&fit=crop&w=120&q=80",
+      image: newCategory.image || "https://images.unsplash.com/photo-1540420773420-3366772f4999?auto=format&fit=crop&w=600&q=80",
     };
 
     const updated = [...currentCats, newCat];
@@ -2535,6 +2590,10 @@ export default function AdminDashboard() {
         : concerns;
       const updated = currentCats.filter((c: any) => c.id !== catId && c.name !== catId);
       setDbData((prev: any) => ({ ...prev, categories: updated }));
+      if (editingCategoryId === catId) {
+        setEditingCategoryId(null);
+        setNewCategory({ name: "", image: "", icon: "🌿" });
+      }
       showToast("Category deleted successfully!");
       await saveKey("categories", updated);
     }
@@ -8657,9 +8716,29 @@ export default function AdminDashboard() {
                     : concerns;
                   return (
                     <div className="space-y-6 text-xs">
-                      {/* Add Category Form */}
-                      <div className="bg-[#f8faf1] border border-[#ddddd9] p-5 rounded-2xl">
-                        <h4 className="font-bold text-[#17231b] mb-4">Add New Category</h4>
+                      {/* Add / Edit Category Form */}
+                      <div
+                        id="category-editor-form"
+                        className={`border p-5 rounded-2xl transition ${
+                          editingCategoryId !== null
+                            ? "bg-emerald-50/70 border-[#244f31]"
+                            : "bg-[#f8faf1] border-[#ddddd9]"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-4">
+                          <h4 className="font-bold text-[#17231b]">
+                            {editingCategoryId !== null ? `Edit Category: ${newCategory.name || editingCategoryId}` : "Add New Category"}
+                          </h4>
+                          {editingCategoryId !== null && (
+                            <button
+                              type="button"
+                              onClick={handleCancelEditCategory}
+                              className="text-xs font-semibold text-neutral-600 hover:text-neutral-900 underline cursor-pointer"
+                            >
+                              Cancel Edit
+                            </button>
+                          )}
+                        </div>
                         <form onSubmit={handleAddCategory} className="space-y-4">
                           <div className="grid gap-4 sm:grid-cols-3">
                             <div>
@@ -8691,6 +8770,11 @@ export default function AdminDashboard() {
                                 onChange={handleCategoryFileChange}
                                 className="mt-1 w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-xs file:font-semibold file:bg-[#eef5df] file:text-[#244f31] hover:file:bg-[#dce9c4] cursor-pointer"
                               />
+                              {categoryImageUploading && (
+                                <span className="mt-1 block text-[11px] font-semibold text-[#244f31]">
+                                  Uploading image...
+                                </span>
+                              )}
                             </div>
                           </div>
 
@@ -8713,9 +8797,28 @@ export default function AdminDashboard() {
                             )}
                           </div>
 
-                          <button type="submit" className="rounded-lg bg-[#244f31] px-5 py-2.5 font-bold text-white shadow hover:bg-[#1c3e26]">
-                            Create Category
-                          </button>
+                          <div className="flex items-center gap-3">
+                            <button
+                              type="submit"
+                              disabled={categoryImageUploading}
+                              className="rounded-lg bg-[#244f31] px-5 py-2.5 font-bold text-white shadow hover:bg-[#1c3e26] disabled:opacity-60 cursor-pointer"
+                            >
+                              {categoryImageUploading
+                                ? "Uploading Image..."
+                                : editingCategoryId !== null
+                                ? "Save Changes"
+                                : "Create Category"}
+                            </button>
+                            {editingCategoryId !== null && (
+                              <button
+                                type="button"
+                                onClick={handleCancelEditCategory}
+                                className="rounded-lg border border-[#ddddd9] bg-white px-4 py-2.5 font-bold text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            )}
+                          </div>
                         </form>
                       </div>
 
@@ -8723,27 +8826,44 @@ export default function AdminDashboard() {
                       <div>
                         <h4 className="font-bold text-[#17231b] mb-3">Active Categories ({currentCats.length})</h4>
                         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                          {currentCats.map((cat: any) => (
-                            <div key={cat.id} className="border border-[#ddddd9] p-3 rounded-xl bg-white flex items-center justify-between shadow-xs">
-                              <div className="flex items-center gap-3">
-                                <img src={cat.image} alt="" className="size-10 rounded-full object-cover border border-[#ddddd9]" />
-                                <div>
-                                  <span className="font-bold text-[#17231b] flex items-center gap-1">
-                                    <span>{cat.icon}</span>
-                                    <span>{cat.name}</span>
-                                  </span>
-                                  <span className="text-[10px] text-[#666666]">Slug: {cat.id}</span>
+                          {currentCats.map((cat: any) => {
+                            const isEditingThis = editingCategoryId === cat.id || editingCategoryId === cat.name;
+                            return (
+                              <div
+                                key={cat.id}
+                                className={`border p-3 rounded-xl bg-white flex items-center justify-between shadow-xs ${
+                                  isEditingThis ? "border-[#244f31] ring-1 ring-[#244f31]" : "border-[#ddddd9]"
+                                }`}
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <img src={cat.image} alt="" className="size-10 rounded-full object-cover border border-[#ddddd9] shrink-0" />
+                                  <div className="min-w-0">
+                                    <span className="font-bold text-[#17231b] flex items-center gap-1 truncate">
+                                      <span>{cat.icon}</span>
+                                      <span className="truncate">{cat.name}</span>
+                                    </span>
+                                    <span className="text-[10px] text-[#666666] block truncate">Slug: {cat.id}</span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEditCategory(cat)}
+                                    className="text-[#244f31] font-bold hover:text-[#17231b] border border-[#244f31]/30 hover:border-[#244f31] bg-[#f8faf1] px-2.5 py-0.5 rounded transition cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCategory(cat.id)}
+                                    className="text-red-600 font-bold hover:text-red-800 border border-transparent hover:border-red-600 px-2 py-0.5 rounded transition cursor-pointer"
+                                  >
+                                    Delete
+                                  </button>
                                 </div>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteCategory(cat.id)}
-                                className="text-red-600 font-bold hover:text-red-800 border border-transparent hover:border-red-600 px-2 py-0.5 rounded transition"
-                              >
-                                Delete
-                              </button>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       </div>
                     </div>
